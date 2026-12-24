@@ -47,7 +47,10 @@ class OverviewController {
   private lazyImageQueue: HTMLImageElement[] = [];
   private lazyImageQueueTimer: number | null = null;
 
-  constructor(private readonly win: Window) {}
+  constructor(
+    private readonly win: Window,
+    private readonly getOwnerWindow: () => Window | undefined,
+  ) {}
 
   async init() {
     this.getRefreshButton().addEventListener("click", () => {
@@ -481,7 +484,7 @@ class OverviewController {
 
   private async openRecord(record: FigureAnnotationRecord) {
     try {
-      await openFigureInReader(record);
+      await openFigureInReader(record, undefined, this.getOwnerWindow());
     } catch (error) {
       Zotero.logError(
         error instanceof Error ? error : new Error(String(error)),
@@ -543,8 +546,11 @@ class OverviewController {
   }
 }
 
-export async function initializeOverviewWindow(win: Window) {
-  const controller = new OverviewController(win);
+export async function initializeOverviewWindow(
+  win: Window,
+  getOwnerWindow: () => Window | undefined,
+) {
+  const controller = new OverviewController(win, getOwnerWindow);
   (
     win as Window & { __figureOverviewController?: OverviewController }
   ).__figureOverviewController = controller;

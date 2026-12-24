@@ -12,7 +12,7 @@ interface FluentPattern {
 export function initLocale() {
   const LocalizationCtor =
     typeof Localization === "undefined"
-      ? ztoolkit.getGlobal("Localization")
+      ? Zotero.getMainWindow().Localization
       : Localization;
   addon.data.locale = {
     current: new LocalizationCtor([`${config.addonRef}-addon.ftl`], true),

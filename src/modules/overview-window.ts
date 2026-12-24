@@ -5,16 +5,19 @@ import {
 } from "./overviewScript";
 
 let overviewWindow: Window | null = null;
+let ownerWindow: Window | undefined;
 const initializedWindows = new WeakSet<Window>();
 const initializingWindows = new WeakSet<Window>();
 
-export function openOverviewWindow() {
+export function openOverviewWindow(
+  parentWindow: Window = Zotero.getMainWindow(),
+) {
+  ownerWindow = parentWindow;
   if (overviewWindow && !overviewWindow.closed) {
     overviewWindow.focus();
     return overviewWindow;
   }
 
-  const parentWindow = Zotero.getMainWindow();
   overviewWindow = parentWindow.openDialog(
     `chrome://${config.addonRef}/content/overview.xhtml`,
     `${config.addonRef}-overview`,
@@ -32,7 +35,7 @@ export async function onOverviewWindowLoad(win: Window) {
   initializingWindows.add(win);
   overviewWindow = win;
   try {
-    await initializeOverviewWindow(win);
+    await initializeOverviewWindow(win, () => ownerWindow);
     initializedWindows.add(win);
   } catch (error) {
     Zotero.logError(error instanceof Error ? error : new Error(String(error)));
@@ -48,6 +51,7 @@ export function onOverviewWindowUnload(win: Window) {
   }
   if (overviewWindow === win) {
     overviewWindow = null;
+    ownerWindow = undefined;
   }
 }
 
@@ -56,6 +60,7 @@ export function closeOverviewWindow() {
     overviewWindow.close();
   }
   overviewWindow = null;
+  ownerWindow = undefined;
 }
 
 function attachOverviewWindowListeners(win: Window) {
@@ -67,7 +72,10 @@ function attachOverviewWindowListeners(win: Window) {
   });
 
   Promise.resolve().then(() => {
-    if (win.document.readyState === "complete") {
+    if (
+      win.document.readyState === "complete" &&
+      win.document.getElementById("zotero-figure-overview-root")
+    ) {
       void onOverviewWindowLoad(win);
     }
   });

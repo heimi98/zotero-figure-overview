@@ -19,14 +19,16 @@ function ensureStyleSheet(win: Window) {
     return;
   }
 
-  const link = ztoolkit.UI.createElement(win.document, "link", {
-    properties: {
-      id: STYLE_ID,
-      type: "text/css",
-      rel: "stylesheet",
-      href: `chrome://${config.addonRef}/content/zoteroPane.css`,
-    },
-  });
+  const link = win.document.createElementNS(
+    "http://www.w3.org/1999/xhtml",
+    "link",
+  );
+  link.id = STYLE_ID;
+  link.setAttribute("rel", "stylesheet");
+  link.setAttribute(
+    "href",
+    `chrome://${config.addonRef}/content/zoteroPane.css`,
+  );
   win.document.documentElement?.appendChild(link);
 }
 
@@ -76,7 +78,7 @@ function createToolbarButton(win: _ZoteroTypes.MainWindow) {
   button.setAttribute("tooltiptext", getString("toolbar-button-tooltip"));
   button.setAttribute("aria-label", getString("toolbar-button-tooltip"));
   button.addEventListener("command", () => {
-    addon.api.openOverview();
+    addon.api.openOverview(win);
   });
   return button;
 }

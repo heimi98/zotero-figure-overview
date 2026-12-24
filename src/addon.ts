@@ -1,10 +1,9 @@
 import { config } from "../package.json";
 import hooks from "./hooks";
 import { openOverviewWindow } from "./modules/overview-window";
-import { createZToolkit } from "./utils/ztoolkit";
 
 export interface AddonAPI {
-  openOverview: () => void;
+  openOverview: (parentWindow?: Window) => void;
 }
 
 class Addon {
@@ -13,7 +12,6 @@ class Addon {
     config: typeof config;
     env: "development" | "production";
     initialized?: boolean;
-    ztoolkit: ZToolkit;
     locale?: {
       current: any;
     };
@@ -28,12 +26,11 @@ class Addon {
       config,
       env: __env__,
       initialized: false,
-      ztoolkit: createZToolkit(),
     };
     this.hooks = hooks;
     this.api = {
-      openOverview: () => {
-        openOverviewWindow();
+      openOverview: (parentWindow) => {
+        openOverviewWindow(parentWindow);
       },
     };
   }

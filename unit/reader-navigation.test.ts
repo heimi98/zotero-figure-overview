@@ -49,6 +49,9 @@ test("double click opens Zotero Reader without duplicate tabs", async () => {
   };
 
   await openFigureInReader(record, reader);
+  const ownerWindow = { closed: false } as Window;
+  await openFigureInReader(record, reader, ownerWindow);
+  await openFigureInReader(record, reader, { closed: true } as Window);
 
   assert.deepEqual(calls, [
     [
@@ -56,5 +59,11 @@ test("double click opens Zotero Reader without duplicate tabs", async () => {
       { position: { pageIndex: 6, rects: [[12, 34, 56, 78]] } },
       { allowDuplicate: false },
     ],
+    [
+      42,
+      buildReaderLocation(record),
+      { allowDuplicate: false, window: ownerWindow },
+    ],
+    [42, buildReaderLocation(record), { allowDuplicate: false }],
   ]);
 });

@@ -26,8 +26,10 @@ export function buildReaderLocation(
 export async function openFigureInReader(
   record: FigureAnnotationRecord,
   reader: ReaderOpenLike = Zotero.Reader as unknown as ReaderOpenLike,
+  ownerWindow?: Window,
 ) {
   await reader.open(record.attachmentID, buildReaderLocation(record), {
     allowDuplicate: false,
+    ...(ownerWindow && !ownerWindow.closed && { window: ownerWindow }),
   });
 }
