@@ -14,6 +14,27 @@ export interface CollectionTreeState {
   expandedCollectionKeys: Set<string>;
 }
 
+export function readCollectionState(value: string) {
+  let state: Record<string, unknown> = {};
+  try {
+    state = JSON.parse(value) ?? {};
+  } catch {
+    // A malformed preference falls back to the default selection.
+  }
+  const keys = (name: string) => {
+    const values = state[name];
+    return new Set<string>(
+      Array.isArray(values)
+        ? values.filter((key) => typeof key === "string")
+        : [],
+    );
+  };
+  return {
+    excluded: keys("excluded"),
+    expanded: keys("expanded"),
+  };
+}
+
 export function createCollapsedCollectionTreeState(): CollectionTreeState {
   return {
     expandedCollectionKeys: new Set(),

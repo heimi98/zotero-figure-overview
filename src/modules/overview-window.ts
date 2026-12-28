@@ -1,6 +1,7 @@
 import { config } from "../../package.json";
 import {
   initializeOverviewWindow,
+  flushOverviewWindow,
   teardownOverviewWindow,
 } from "./overviewScript";
 
@@ -45,7 +46,7 @@ export async function onOverviewWindowLoad(win: Window) {
 }
 
 export function onOverviewWindowUnload(win: Window) {
-  if (initializedWindows.has(win)) {
+  if (initializedWindows.has(win) || initializingWindows.has(win)) {
     teardownOverviewWindow(win);
     initializedWindows.delete(win);
   }
@@ -55,9 +56,11 @@ export function onOverviewWindowUnload(win: Window) {
   }
 }
 
-export function closeOverviewWindow() {
+export async function closeOverviewWindow() {
   if (overviewWindow && !overviewWindow.closed) {
-    overviewWindow.close();
+    const win = overviewWindow;
+    await flushOverviewWindow(win);
+    win.close();
   }
   overviewWindow = null;
   ownerWindow = undefined;

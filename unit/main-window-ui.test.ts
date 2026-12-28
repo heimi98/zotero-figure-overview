@@ -35,7 +35,7 @@ test("overview window is single-instance and exposes slider styling", () => {
 
   assert.ok(source.includes("overviewWindow"));
   assert.ok(source.includes("openDialog"));
-  assert.ok(script.includes("setThumbnailSizeStyle"));
+  assert.ok(script.includes("--content-card-width"));
 });
 
 test("overview window initialization is attached from the opener", () => {
@@ -99,7 +99,7 @@ test("overview window scrolls inside the sidebar and grid scroll frame", () => {
   assert.doesNotMatch(css, /\.figure-grid\s*{[^}]*flex:\s*1/s);
 });
 
-test("image tiles keep a stable height and the size slider is compact", () => {
+test("all cards use a shared multi-column layout and compact width slider", () => {
   const css = readFileSync(
     path.join(process.cwd(), "addon/content/overview.css"),
     "utf8",
@@ -107,14 +107,10 @@ test("image tiles keep a stable height and the size slider is compact", () => {
 
   assert.match(
     css,
-    /\.figure-image-wrap\s*{[^}]*height:\s*var\(--figure-image-height\)/s,
+    /\.figure-grid\s*{[^}]*column-width:\s*var\(--content-card-width/s,
   );
-  assert.match(css, /minmax\(var\(--figure-card-width\),\s*1fr\)/s);
-  assert.doesNotMatch(
-    css,
-    /minmax\(var\(--figure-card-width\),\s*var\(--figure-card-width\)\)/s,
-  );
-  assert.match(css, /\.figure-grid\s*{[^}]*justify-content:\s*stretch/s);
+  assert.match(css, /\.overview-card\s*{[^}]*break-inside:\s*avoid/s);
+  assert.doesNotMatch(css, /\.figure-grid\s*{[^}]*grid-template-columns/s);
   assert.match(css, /\.figure-size-control input\s*{[^}]*width:\s*120px/s);
 });
 
@@ -124,21 +120,26 @@ test("overview image grid uses compact outer and tile spacing", () => {
     "utf8",
   );
 
-  assert.match(css, /\.figure-grid\s*{[^}]*gap:\s*10px/s);
+  assert.match(css, /\.figure-grid\s*{[^}]*column-gap:\s*10px/s);
   assert.match(css, /\.figure-grid\s*{[^}]*padding:\s*10px 12px 14px/s);
-  assert.match(css, /\.figure-meta\s*{[^}]*gap:\s*6px/s);
-  assert.match(css, /\.figure-meta\s*{[^}]*padding:\s*7px 8px 8px/s);
+  assert.match(css, /\.overview-card header\s*{[^}]*gap:\s*3px/s);
+  assert.doesNotMatch(css, /\.text-card\s*{[^}]*border-inline-start/s);
 });
 
-test("image tiles keep a fixed preview height instead of collapsing to lines", () => {
+test("area cards place the shared annotation header above the image", () => {
   const source = readFileSync(
     path.join(process.cwd(), "src/modules/overviewScript.ts"),
     "utf8",
   );
 
-  assert.ok(source.includes("getImageWrapHeight"));
-  assert.ok(source.includes("thumbnailSize * 0.72"));
-  assert.ok(!source.includes("setImageWrapHeightFromNaturalSize"));
+  assert.match(
+    source,
+    /this\.appendAnnotationHeader\(card, record\);[\s\S]*?card\.append\(imageWrap\);/,
+  );
+  assert.match(
+    source,
+    /private createTextCard[\s\S]*?this\.appendAnnotationHeader\(card, record\)/,
+  );
 });
 
 test("overview lazy-loads figure image files instead of starting every image at once", () => {
@@ -180,12 +181,12 @@ test("thumbnail preview height is independent from the scroll container", () => 
     "utf8",
   );
 
-  assert.ok(source.includes("imageWrap.style.height = previewHeight"));
-  assert.match(css, /\.figure-card\s*{[^}]*height:\s*max-content/s);
   assert.match(
-    css,
-    /\.figure-image-wrap\s*{[^}]*flex:\s*0 0 var\(--figure-image-height\)/s,
+    source,
+    /imageWrap\.style\.aspectRatio = .*record\.imageHeightRatio/,
   );
+  assert.match(css, /\.figure-image-wrap\s*{[^}]*aspect-ratio:/s);
+  assert.doesNotMatch(source, /imageWrap\.style\.height/);
   assert.match(css, /\.figure-image-wrap img\s*{[^}]*object-fit:\s*contain/s);
 });
 
@@ -240,16 +241,16 @@ test("collection disclosure buttons opt out of native button chrome", () => {
   assert.match(css, /\.figure-disclosure:hover/s);
 });
 
-test("toolbar icon uses the orange image-logo artwork", () => {
+test("toolbar icon uses the highlighted note and pencil artwork", () => {
   const icon = readFileSync(
     path.join(process.cwd(), "addon/content/icons/figure-overview.svg"),
     "utf8",
   );
 
-  assert.ok(icon.includes('viewBox="0 0 1024 1024"'));
+  assert.ok(icon.includes('viewBox="0 0 48 48"'));
   assert.ok(icon.includes('width="48" height="48"'));
-  assert.ok(icon.includes('fill="#fc6101"'));
-  assert.ok(icon.includes("M853.333333 96c40.533333"));
+  assert.ok(icon.includes('fill="#f6bf4e"'));
+  assert.ok(icon.includes('fill="#f49458"'));
 });
 
 test("toolbar icon display size stays unchanged", () => {

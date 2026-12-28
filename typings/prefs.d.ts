@@ -8,6 +8,11 @@ declare namespace _ZoteroTypes {
   interface Prefs {
     PluginPrefsMap: {
       "thumbnailSize": number;
+      "textCardWidth": number;
+      "noteCardWidth": number;
+      "sidebarCollapsed": boolean;
+      "collectionState": string;
+      "sortOrder": string;
     };
   }
 }

@@ -1,6 +1,7 @@
 import type {
   FigureAnnotationPosition,
   FigureAnnotationRecord,
+  AnnotationRecord,
 } from "./figure-annotations";
 
 export type { FigureAnnotationRecord };
@@ -14,7 +15,7 @@ export type FigureReaderLocation =
   | { position: FigureAnnotationPosition };
 
 export function buildReaderLocation(
-  record: FigureAnnotationRecord,
+  record: AnnotationRecord,
 ): FigureReaderLocation {
   if (record.position) {
     return { position: record.position };
@@ -24,7 +25,7 @@ export function buildReaderLocation(
 }
 
 export async function openFigureInReader(
-  record: FigureAnnotationRecord,
+  record: AnnotationRecord,
   reader: ReaderOpenLike = Zotero.Reader as unknown as ReaderOpenLike,
   ownerWindow?: Window,
 ) {

@@ -4,10 +4,15 @@ import {
   COLLECTION_KEY_PREFIX,
   UNCATEGORIZED_COLLECTION_KEY,
   createDefaultOverviewFilters,
+  countTags,
+  matchesTags,
+  UNTAGGED,
   getAvailableColors,
   getRecordCollectionKeys,
   recordMatchesOverviewFilters,
-  setThumbnailSizeStyle,
+  clampThumbnailSize,
+  sortOverviewRecords,
+  SORT_ORDERS,
   type FigureAnnotationRecord,
 } from "../src/modules/overview-filters";
 
@@ -36,6 +41,43 @@ function record(
     ...overrides,
   };
 }
+
+test("card sorting uses the chosen timestamp, preserves ties and puts missing dates last", () => {
+  const cards = [
+    record({
+      id: 1,
+      dateAdded: "2026-01-01 00:00:00",
+      dateModified: "2026-01-04 00:00:00",
+    }),
+    record({
+      id: 2,
+      dateAdded: "2026-01-02 00:00:00",
+      dateModified: "2026-01-03 00:00:00",
+    }),
+    record({ id: 3, dateAdded: "", dateModified: "invalid" }),
+    record({
+      id: 4,
+      dateAdded: "2026-01-02 00:00:00",
+      dateModified: "2026-01-03 00:00:00",
+    }),
+  ];
+  const expected = {
+    "modified-desc": [1, 2, 4, 3],
+    "modified-asc": [2, 4, 1, 3],
+    "created-desc": [2, 4, 1, 3],
+    "created-asc": [1, 2, 4, 3],
+  };
+  for (const order of SORT_ORDERS) {
+    assert.deepEqual(
+      sortOverviewRecords(cards, order).map(({ id }) => id),
+      expected[order],
+    );
+  }
+  assert.deepEqual(
+    cards.map(({ id }) => id),
+    [1, 2, 3, 4],
+  );
+});
 
 test("available colors are unique and stable", () => {
   assert.deepEqual(
@@ -90,17 +132,27 @@ test("record matches when color and any collection are selected", () => {
   );
 });
 
-test("thumbnail slider writes card width and image height css variables", () => {
-  const style = new Map<string, string>();
-  const element = {
-    style: {
-      setProperty(name: string, value: string) {
-        style.set(name, value);
-      },
-    },
-  } as unknown as HTMLElement;
+test("area card width stays within the thumbnail slider range", () => {
+  assert.equal(clampThumbnailSize(260), 260);
+  assert.equal(clampThumbnailSize(100), 140);
+  assert.equal(clampThumbnailSize(500), 420);
+});
 
-  setThumbnailSizeStyle(element, 260);
-  assert.equal(style.get("--figure-card-width"), "260px");
-  assert.equal(style.get("--figure-image-height"), "187px");
+test("tag selection accepts any chosen tag and can include untagged cards", () => {
+  assert.equal(matchesTags([], new Set()), true);
+  assert.equal(matchesTags(["a", "b"], new Set(["b", "c"])), true);
+  assert.equal(matchesTags(["a"], new Set(["b", "c"])), false);
+  assert.equal(matchesTags([], new Set(["b", UNTAGGED])), true);
+  assert.equal(matchesTags(["a"], new Set([UNTAGGED])), false);
+});
+
+test("tag counts count each matching card once and distinguish untagged cards", () => {
+  assert.deepEqual(
+    countTags([["a", "a", "b"], ["a"], [], []]),
+    new Map([
+      ["a", 2],
+      ["b", 1],
+      [UNTAGGED, 2],
+    ]),
+  );
 });

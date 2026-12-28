@@ -1,8 +1,9 @@
 {
   "manifest_version": 2,
-  "name": "__addonName__",
+  "name": "__MSG_addonName__",
+  "default_locale": "en_US",
   "version": "__buildVersion__",
-  "description": "__description__",
+  "description": "__MSG_addonDescription__",
   "homepage_url": "__homepage__",
   "author": "__author__",
   "icons": {

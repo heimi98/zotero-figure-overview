@@ -4,12 +4,14 @@ import {
   createCollapsedCollectionTreeState,
   expandAllCollectionNodes,
   getDescendantKeys,
+  readCollectionState,
   sortCollectionTreeNodes,
   type CollectionTreeNode,
   type CollectionTreeSection,
   type CollectionTreeState,
 } from "./collection-tree";
 import {
+  clearFigureAnnotationCache,
   collectFigureAnnotations,
   type FigureAnnotationRecord,
 } from "./figure-annotations";
@@ -17,26 +19,91 @@ import {
   COLLECTION_KEY_PREFIX,
   UNCATEGORIZED_COLLECTION_KEY,
   clampThumbnailSize,
+  clampCardWidth,
+  MIN_CARD_WIDTH,
+  MAX_CARD_WIDTH,
   createDefaultOverviewFilters,
   getAvailableColors,
+  matchesTags,
   recordMatchesOverviewFilters,
-  setThumbnailSizeStyle,
+  SORT_ORDERS,
+  sortOverviewRecords,
+  type SortOrder,
   type OverviewFilters,
 } from "./overview-filters";
 import { openFigureInReader } from "./reader-navigation";
+import { CardEditor } from "./annotation-editor";
+import { FormatToolbar } from "./format-toolbar";
+import { action, setAction } from "./icon-button";
+import { CardActions } from "./card-actions";
+import { TagFilter } from "./tag-filter";
+import { installTooltips } from "./tooltips";
+import { copyCard } from "./copy-card";
+import {
+  collectNotes,
+  collectTextAnnotations,
+  canEditAnnotation,
+  hasExcerpt,
+  readNoteRecord,
+  readTextRecord,
+  type NoteRecord,
+  type EditableAnnotation,
+  type TextRecord,
+} from "./overview-data";
+import type { AnnotationRecord } from "./figure-annotations";
+
+type Tab = "image" | "text" | "notes";
+type AreaRecord = FigureAnnotationRecord & EditableAnnotation;
+const typeLabels = {
+  highlight: "overview-highlight",
+  underline: "overview-underline",
+  note: "overview-note",
+  text: "overview-textbox",
+} as const;
 
 const XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 const HOVER_PREVIEW_DELAY_MS = 1000;
 const HOVER_PREVIEW_VIEWPORT_RATIO = 0.72;
 const HOVER_PREVIEW_MARGIN = 12;
 const INITIAL_EAGER_IMAGE_COUNT = 24;
+const INITIAL_EAGER_CARD_COUNT = 12;
+const FINAL_EAGER_CARD_COUNT = 4;
 const LAZY_IMAGE_ROOT_MARGIN = "640px 0px";
 const LAZY_IMAGE_FALLBACK_BATCH_SIZE = 6;
 const LAZY_IMAGE_FALLBACK_DELAY_MS = 48;
 
 class OverviewController {
-  private records: FigureAnnotationRecord[] = [];
+  private records: AreaRecord[] = [];
+  private textRecords: TextRecord[] = [];
+  private notes: NoteRecord[] = [];
+  private tab: Tab = "image";
+  private sortOrder: SortOrder = SORT_ORDERS[0];
+  private colors = {
+    image: new Set<string>(),
+    text: new Set<string>(),
+    notes: new Set<string>(),
+  };
+  private libraries = new Set<string>();
+  private tagFilter: TagFilter;
+  private tags = new Map<number, string[]>();
+  private selectedTags = {
+    image: new Set<string>(),
+    text: new Set<string>(),
+    notes: new Set<string>(),
+  };
+  private pending = new Set<CardEditor>();
+  private editors = new Map<number, CardEditor[]>();
+  private activeCard?: CardEditor[];
+  private formatToolbar: FormatToolbar;
+  private actions = new Map<number, CardActions>();
+  private observerID?: string;
+  private loadVersion = 0;
+  private closing = false;
   private filters: OverviewFilters = createDefaultOverviewFilters([]);
+  private cardWidths = {
+    text: clampCardWidth(getPref("textCardWidth"), 360),
+    notes: clampCardWidth(getPref("noteCardWidth"), 320),
+  };
   private sections: CollectionTreeSection[] = [];
   private collectionTreeState: CollectionTreeState =
     createCollapsedCollectionTreeState();
@@ -44,31 +111,132 @@ class OverviewController {
   private hoverPreviewElement: HTMLElement | null = null;
   private hoverPreviewImage: HTMLImageElement | null = null;
   private imageObserver: IntersectionObserver | null = null;
+  private pendingCards = new Map<HTMLElement, TextRecord | NoteRecord>();
   private lazyImageQueue: HTMLImageElement[] = [];
   private lazyImageQueueTimer: number | null = null;
 
   constructor(
     private readonly win: Window,
     private readonly getOwnerWindow: () => Window | undefined,
-  ) {}
+  ) {
+    this.tagFilter = new TagFilter(win.document, () => this.render());
+    this.formatToolbar = new FormatToolbar(win);
+  }
 
   async init() {
+    this.win.document.title = getString("overview-title");
+    installTooltips(this.win);
+    this.initSortMenu();
+    const sidebar = this.getElement<HTMLElement>("overview-sidebar");
+    const toggle = this.getElement<HTMLButtonElement>(
+      "overview-sidebar-toggle",
+    );
+    const showSidebar = (visible: boolean) => {
+      sidebar.hidden = !visible;
+      toggle.setAttribute("aria-expanded", String(visible));
+      setAction(
+        toggle,
+        visible ? "overview-hide-sidebar" : "overview-show-sidebar",
+      );
+      this.fillVisibleCards();
+    };
+    showSidebar(!getPref("sidebarCollapsed"));
+    toggle.addEventListener("click", () => {
+      const collapsed = !sidebar.hidden;
+      showSidebar(!collapsed);
+      setPref("sidebarCollapsed", collapsed);
+    });
+    this.getGridScrollFrame()!.addEventListener("scroll", () =>
+      this.fillVisibleCards(),
+    );
+    this.win.addEventListener("resize", () => this.fillVisibleCards());
+    const tabs = Array.from(
+      this.win.document.querySelectorAll("[role=tab]"),
+    ) as HTMLButtonElement[];
+    for (const [index, button] of tabs.entries()) {
+      button.setAttribute("aria-controls", this.getGrid().id);
+      button.title = getString(
+        button.dataset.tab === "image"
+          ? "overview-image"
+          : button.dataset.tab === "text"
+            ? "overview-text"
+            : "overview-notes",
+      );
+      button.tabIndex = index ? -1 : 0;
+      button.addEventListener("click", () => {
+        const tab = button.dataset.tab as Tab;
+        if (this.tab === tab) return;
+        this.switchCard();
+        this.tagFilter.close();
+        this.tab = tab;
+        for (const item of tabs) {
+          item.setAttribute("aria-selected", String(item === button));
+          item.tabIndex = item === button ? 0 : -1;
+        }
+        this.render();
+        this.getGridScrollFrame()!.scrollTop = 0;
+      });
+      button.addEventListener("keydown", (event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key !== "ArrowRight" && key !== "ArrowLeft") return;
+        event.preventDefault();
+        const next =
+          tabs[
+            (index + (key === "ArrowRight" ? 1 : -1) + tabs.length) %
+              tabs.length
+          ];
+        next.focus();
+        next.click();
+      });
+    }
+    this.win.addEventListener("close", (event) => {
+      if (!this.pending.size || this.closing) return;
+      event.preventDefault();
+      void this.finishClose();
+    });
+    this.observerID = Zotero.Notifier.registerObserver(
+      {
+        notify: (event, _type, ids) => {
+          if (event === "modify" || event === "trash" || event === "delete") {
+            this.updateRecords(ids.map(Number));
+          }
+        },
+      },
+      ["item"],
+      "figure-overview",
+    );
+    setAction(this.getRefreshButton(), "overview-refresh");
+    setAction(this.getExpandAllButton(), "overview-expand-all");
+    setAction(this.getCollapseAllButton(), "overview-collapse-all");
     this.getRefreshButton().addEventListener("click", () => {
       void this.reload({ forceRefresh: true });
     });
     this.getSizeInput().addEventListener("input", () => {
-      this.filters.thumbnailSize = clampThumbnailSize(
-        Number(this.getSizeInput().value),
-      );
+      const value = Number(this.getSizeInput().value);
+      if (this.tab !== "image") {
+        const width = clampCardWidth(value, this.cardWidths[this.tab]);
+        this.cardWidths[this.tab] = width;
+        setPref(this.tab === "text" ? "textCardWidth" : "noteCardWidth", width);
+        this.getGrid().style.setProperty("--content-card-width", `${width}px`);
+        this.fillVisibleCards();
+        return;
+      }
+      this.filters.thumbnailSize = clampThumbnailSize(value);
       setPref("thumbnailSize", this.filters.thumbnailSize);
-      this.render();
+      this.hideHoverPreview();
+      this.getGrid().style.setProperty(
+        "--content-card-width",
+        `${this.filters.thumbnailSize}px`,
+      );
     });
     this.getExpandAllButton().addEventListener("click", () => {
       this.collectionTreeState = expandAllCollectionNodes(this.sections);
+      this.saveCollectionState();
       this.renderCollections();
     });
     this.getCollapseAllButton().addEventListener("click", () => {
       this.collectionTreeState = createCollapsedCollectionTreeState();
+      this.saveCollectionState();
       this.renderCollections();
     });
     await this.reload();
@@ -76,61 +244,304 @@ class OverviewController {
 
   teardown() {
     this.hideHoverPreview();
+    this.formatToolbar.destroy();
+    this.loadVersion++;
+    if (this.observerID) Zotero.Notifier.unregisterObserver(this.observerID);
+    void this.flush();
     this.resetLazyImageLoading();
     this.getGrid().replaceChildren();
   }
 
+  async flush() {
+    await Promise.all(Array.from(this.pending, (editor) => editor.flush()));
+    return !this.pending.size;
+  }
+
+  private async finishClose() {
+    this.closing = true;
+    if (
+      (await this.flush()) ||
+      this.win.confirm(getString("overview-discard"))
+    ) {
+      this.win.close();
+    }
+    this.closing = false;
+  }
+
+  private initSortMenu() {
+    const sort = this.getElement<HTMLButtonElement>("overview-sort");
+    const menu = this.getElement<HTMLElement>("overview-sort-menu");
+    const label = getString("overview-sort");
+    menu.setAttribute("aria-label", label);
+    const savedOrder = getPref("sortOrder");
+    this.sortOrder =
+      SORT_ORDERS.find((order) => order === savedOrder) ?? SORT_ORDERS[0];
+    const update = () => {
+      sort.dataset.order = this.sortOrder;
+      sort.title = `${label} · ${getString(`overview-sort-${this.sortOrder}`)}`;
+      sort.setAttribute("aria-label", sort.title);
+      for (const option of menu.querySelectorAll("button")) {
+        option.setAttribute(
+          "aria-pressed",
+          String(option.value === this.sortOrder),
+        );
+      }
+    };
+    for (const order of SORT_ORDERS) {
+      const option = createHTMLElement(this.win, "button");
+      option.type = "button";
+      option.value = order;
+      option.textContent = getString(`overview-sort-${order}`);
+      option.addEventListener("click", async (event) => {
+        menu.hidePopover();
+        // Keep keyboard navigation on the trigger without leaving a focus
+        // ring after a pointer selection, including native popover refocus.
+        if ((event as MouseEvent).detail === 0) sort.focus();
+        else sort.blur();
+        if (order === this.sortOrder) return;
+        this.switchCard();
+        if (!(await this.flush())) return;
+        this.sortOrder = order;
+        setPref("sortOrder", order);
+        update();
+        this.render();
+        this.getGridScrollFrame()!.scrollTop = 0;
+      });
+      menu.append(option);
+    }
+    update();
+    menu.addEventListener("toggle", () => {
+      if (!menu.matches(":popover-open")) return;
+      this.tagFilter.close();
+      const rect = sort.getBoundingClientRect();
+      menu.style.left = `${Math.max(6, Math.min(rect.left, this.win.innerWidth - menu.offsetWidth - 6))}px`;
+      menu.style.top = `${rect.bottom + 8}px`;
+      menu.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    });
+  }
+
+  private updateRecords(ids: number[]) {
+    let redraw = false;
+    let tagsChanged = false;
+    for (const id of ids) {
+      const figure = this.records.find((record) => record.id === id);
+      const text = this.textRecords.find((record) => record.id === id);
+      const note = this.notes.find((record) => record.id === id);
+      if (!figure && !text && !note) continue;
+      const item = Zotero.Items.get(id);
+      const previousTags = this.tags.get(id) ?? [];
+      const tags =
+        item && !item.deleted ? item.getTags().map(({ tag }) => tag) : [];
+      if (
+        tags.length !== previousTags.length ||
+        tags.some((tag, i) => tag !== previousTags[i])
+      ) {
+        this.tags.set(id, tags);
+        if (this.tab === (figure ? "image" : text ? "text" : "notes")) {
+          tagsChanged = true;
+          const selected = this.selectedTags[this.tab];
+          redraw ||=
+            matchesTags(previousTags, selected) !== matchesTags(tags, selected);
+        }
+      }
+      if (item && !item.deleted) this.actions.get(id)?.refresh();
+      if (figure) {
+        clearFigureAnnotationCache();
+        if (!item || item.deleted || item.annotationIsExternal) {
+          this.records = this.records.filter((record) => record !== figure);
+          this.editors.delete(id);
+          redraw ||= this.tab === "image";
+        } else {
+          figure.dateAdded = item.dateAdded || "";
+          figure.dateModified = item.dateModified || "";
+          figure.comment = item.annotationComment || "";
+          this.editors.get(id)?.[0]?.updateField(figure);
+        }
+      }
+      if (note) {
+        const next = item && readNoteRecord(item);
+        const editors = this.editors.get(id) ?? [];
+        if (next && next.editable === note.editable) {
+          Object.assign(note, next);
+          for (const editor of editors) editor.updateField(next);
+          const title = this.actions
+            .get(id)
+            ?.element.closest(".note-card")
+            ?.querySelector(".figure-title");
+          if (title)
+            title.textContent = note.title || getString("overview-untitled");
+        } else if (!editors.some((editor) => this.pending.has(editor))) {
+          this.editors.delete(id);
+          this.notes = this.notes.filter((record) => record !== note);
+          if (next) this.notes.push(next);
+          redraw ||= this.tab === "notes";
+        }
+      }
+      if (text) {
+        const next = item && readTextRecord(item);
+        const editors = this.editors.get(id) || [];
+        if (next && next.editable === text.editable) {
+          Object.assign(text, next);
+          for (const editor of editors) editor.updateField(next);
+        } else if (!editors.some((editor) => this.pending.has(editor))) {
+          this.editors.delete(id);
+          this.textRecords = this.textRecords.filter(
+            (record) => record !== text,
+          );
+          if (next) this.textRecords.push(next);
+          redraw ||= this.tab === "text";
+        }
+      }
+    }
+    if (redraw) this.render();
+    else if (tagsChanged) this.updateTagFilter();
+  }
+
   private async reload(options: { forceRefresh?: boolean } = {}) {
+    const version = ++this.loadVersion;
     this.hideHoverPreview();
     this.getStatus().textContent = getString("overview-loading");
     try {
-      this.records = await collectFigureAnnotations(options);
-      this.sections = getCollectionTreeSections(this.records);
-      this.collectionTreeState = createCollapsedCollectionTreeState();
-      this.filters = createDefaultOverviewFilters(this.records);
+      if (!(await this.flush())) {
+        this.getStatus().textContent = getString("overview-unsaved");
+        return;
+      }
+      const [records, textRecords, notes] = await Promise.all([
+        collectFigureAnnotations(options),
+        collectTextAnnotations(),
+        collectNotes(),
+      ]);
+      if (version !== this.loadVersion || this.win.closed) return;
+      // A new edit may have started during the asynchronous library scan.
+      if (this.pending.size) {
+        this.getStatus().textContent = getString("overview-unsaved");
+        return;
+      }
+      this.records = records.map((record) => ({
+        ...record,
+        type: "image",
+        text: "",
+        editable: canEditAnnotation(Zotero.Items.get(record.id)),
+      }));
+      this.textRecords = textRecords;
+      this.notes = notes;
+      this.tags.clear();
+      for (const record of [...records, ...textRecords, ...notes]) {
+        this.tags.set(
+          record.id,
+          Zotero.Items.get(record.id)
+            .getTags()
+            .map(({ tag }) => tag),
+        );
+      }
+      this.editors.clear();
+      this.activeCard = undefined;
+      this.sections = getCollectionTreeSections([
+        ...records,
+        ...textRecords,
+        ...notes,
+      ]);
+      this.colors.image = new Set(getAvailableColors(records));
+      this.colors.text = new Set(getAvailableColors(textRecords));
+      const { excluded, expanded } = readCollectionState(
+        getPref("collectionState"),
+      );
+      this.collectionTreeState.expandedCollectionKeys = expanded;
+      this.libraries = new Set(
+        this.sections
+          .map((section) => section.key)
+          .filter((key) => !excluded.has(key)),
+      );
+      this.filters = createDefaultOverviewFilters(records);
       this.filters.thumbnailSize = clampThumbnailSize(getPref("thumbnailSize"));
       for (const key of getAllCollectionKeys(this.sections)) {
-        this.filters.selectedCollectionKeys.add(key);
+        if (excluded.has(key)) this.filters.selectedCollectionKeys.delete(key);
+        else this.filters.selectedCollectionKeys.add(key);
       }
-      this.getSizeInput().value = String(this.filters.thumbnailSize);
       this.render();
     } catch (error) {
+      if (version !== this.loadVersion) return;
       Zotero.logError(
         error instanceof Error ? error : new Error(String(error)),
       );
-      this.records = [];
-      this.sections = [];
-      this.filters = createDefaultOverviewFilters([]);
-      this.getCollections().replaceChildren();
-      this.getColors().replaceChildren();
-      this.getGrid().replaceChildren();
-      this.getCount().textContent = "";
       this.getStatus().textContent = getString("overview-load-failed");
     }
   }
 
+  private updateTagFilter() {
+    const matchesScope = (record: AnnotationRecord | NoteRecord) =>
+      this.libraries.has(`library:${record.libraryID}`) &&
+      recordMatchesOverviewFilters(record, this.filters);
+    const records =
+      this.tab === "image"
+        ? this.records
+        : this.tab === "text"
+          ? this.textRecords
+          : this.notes;
+    const selectedTags = this.selectedTags[this.tab];
+    const scoped = records.filter(matchesScope);
+    this.tagFilter.update(
+      scoped.map(({ id }) => this.tags.get(id) ?? []),
+      selectedTags,
+    );
+    return scoped.filter(({ id }) =>
+      matchesTags(this.tags.get(id) ?? [], selectedTags),
+    );
+  }
+
   private render() {
     this.hideHoverPreview();
-    const visibleRecords = this.records.filter((record) =>
-      recordMatchesOverviewFilters(record, this.filters),
+    void this.flush();
+    this.filters.selectedColors = this.colors[this.tab];
+    const records =
+      this.tab === "image"
+        ? this.records
+        : this.tab === "text"
+          ? this.textRecords
+          : this.notes;
+    const grid = this.getGrid();
+    grid.dataset.tab = this.tab;
+    const slider = this.getSizeInput();
+    const isImage = this.tab === "image";
+    slider.min = String(isImage ? 140 : MIN_CARD_WIDTH);
+    slider.max = String(isImage ? 420 : MAX_CARD_WIDTH);
+    slider.closest("label")!.querySelector("span")!.textContent = getString(
+      "overview-card-width",
     );
+    slider.value = String(
+      this.tab === "image"
+        ? this.filters.thumbnailSize
+        : this.cardWidths[this.tab],
+    );
+    grid.style.setProperty("--content-card-width", `${slider.value}px`);
+    (this.getColors().parentElement as HTMLElement).hidden =
+      this.tab === "notes";
 
-    setThumbnailSizeStyle(this.getGrid(), this.filters.thumbnailSize);
     this.renderColors();
     this.renderCollections();
-    this.renderCards(visibleRecords);
-    this.getStatus().textContent = visibleRecords.length
-      ? ""
-      : getString("overview-empty");
+    const visible = sortOverviewRecords(this.updateTagFilter(), this.sortOrder);
+    this.resetLazyImageLoading();
+    this.actions.clear();
+    grid.replaceChildren();
+    if (this.tab === "image") {
+      this.renderCards(visible as AreaRecord[]);
+    } else {
+      this.renderContentCards(visible as (TextRecord | NoteRecord)[]);
+    }
+    const shown = grid.childElementCount;
+    this.getStatus().textContent = !shown ? getString("overview-empty") : "";
     this.getCount().textContent = getString("overview-count", {
-      args: { shown: visibleRecords.length, total: this.records.length },
+      args: { shown, total: records.length },
     });
   }
 
   private renderColors() {
     const container = this.getColors();
     container.replaceChildren();
-    for (const color of getAvailableColors(this.records)) {
+    if (this.tab === "notes") return;
+    for (const color of getAvailableColors(
+      this.tab === "image" ? this.records : this.textRecords,
+    )) {
       const chip = createHTMLElement(this.win, "button");
       chip.className = "figure-color-chip";
       chip.type = "button";
@@ -139,7 +550,8 @@ class OverviewController {
         "aria-pressed",
         String(this.filters.selectedColors.has(color)),
       );
-      chip.setAttribute("title", color);
+      chip.title = getString("overview-toggle-color", { args: { color } });
+      chip.setAttribute("aria-label", chip.title);
       chip.addEventListener("click", () => {
         toggleSetValue(this.filters.selectedColors, color);
         this.render();
@@ -148,15 +560,41 @@ class OverviewController {
     }
   }
 
+  private saveCollectionState() {
+    const excluded = [
+      ...this.sections
+        .map((section) => section.key)
+        .filter((key) => !this.libraries.has(key)),
+      ...getAllCollectionKeys(this.sections).filter(
+        (key) => !this.filters.selectedCollectionKeys.has(key),
+      ),
+    ];
+    setPref(
+      "collectionState",
+      JSON.stringify({
+        excluded,
+        expanded: [...this.collectionTreeState.expandedCollectionKeys],
+      }),
+    );
+  }
+
   private renderCollections() {
     const container = this.getCollections();
     container.replaceChildren();
     for (const section of this.sections) {
       const sectionElement = createHTMLElement(this.win, "section");
       if (section.label.trim()) {
-        const title = createHTMLElement(this.win, "div");
+        const title = createHTMLElement(this.win, "label");
         title.className = "figure-library-title";
-        title.textContent = section.label;
+        const checkbox = createHTMLElement(this.win, "input");
+        checkbox.type = "checkbox";
+        checkbox.checked = this.libraries.has(section.key);
+        checkbox.addEventListener("change", () => {
+          toggleSetValue(this.libraries, section.key);
+          this.saveCollectionState();
+          this.render();
+        });
+        title.append(checkbox, section.label);
         sectionElement.append(title);
       }
       for (const node of section.children) {
@@ -187,10 +625,13 @@ class OverviewController {
           this.filters.selectedCollectionKeys.delete(key);
         }
       }
+      this.saveCollectionState();
       this.render();
     });
 
     const label = createHTMLElement(this.win, "label");
+    checkbox.id = `overview-${node.key}`;
+    label.htmlFor = checkbox.id;
     label.textContent = node.label;
     const disclosure = this.createDisclosureButton(node);
     row.append(disclosure, checkbox, label);
@@ -209,14 +650,16 @@ class OverviewController {
     button.type = "button";
     if (!node.children.length) {
       button.disabled = true;
-      button.textContent = "";
       return button;
     }
 
     const expanded = this.collectionTreeState.expandedCollectionKeys.has(
       node.key,
     );
-    button.textContent = expanded ? "▾" : "▸";
+    button.title = getString(
+      expanded ? "overview-collapse" : "overview-expand",
+    );
+    button.setAttribute("aria-label", `${button.title} ${node.label}`);
     button.setAttribute("aria-expanded", String(expanded));
     button.addEventListener("click", () => {
       if (expanded) {
@@ -224,42 +667,52 @@ class OverviewController {
       } else {
         this.collectionTreeState.expandedCollectionKeys.add(node.key);
       }
+      this.saveCollectionState();
       this.renderCollections();
     });
     return button;
   }
 
-  private renderCards(records: FigureAnnotationRecord[]) {
-    this.resetLazyImageLoading();
+  private renderCards(records: AreaRecord[]) {
     this.imageObserver = this.createImageObserver();
     const grid = this.getGrid();
-    grid.replaceChildren();
     let eagerImageCount = 0;
 
     for (const record of records) {
       const card = createHTMLElement(this.win, "article");
-      card.className = "figure-card";
+      card.className = "overview-card figure-card";
+      this.appendAnnotationHeader(card, record);
       card.tabIndex = 0;
-      card.addEventListener("dblclick", () => {
+      card.addEventListener("dblclick", (event) => {
+        if (
+          (event.target as Element).closest(
+            ".card-actions,button,.annotation-field",
+          )
+        )
+          return;
         void this.openRecord(record);
       });
       card.addEventListener("keydown", (event) => {
-        if ((event as KeyboardEvent).key === "Enter") {
+        if (event.target === card && (event as KeyboardEvent).key === "Enter") {
           void this.openRecord(record);
         }
       });
 
       const imageWrap = createHTMLElement(this.win, "div");
-      const previewHeight = `${getImageWrapHeight(
-        this.filters.thumbnailSize,
-      )}px`;
       imageWrap.className = "figure-image-wrap";
-      imageWrap.style.setProperty("--figure-image-height", previewHeight);
-      imageWrap.style.height = previewHeight;
+      // Reserve space before lazy loading so the columns stay stable.
+      if (record.imageHeightRatio)
+        imageWrap.style.aspectRatio = `1 / ${record.imageHeightRatio}`;
       if (record.imageURI) {
         const image = createHTMLElement(this.win, "img");
         image.draggable = false;
         image.alt = record.topLevelTitle;
+        if (!record.imageHeightRatio) {
+          image.addEventListener("load", () => {
+            if (image.naturalWidth && image.naturalHeight)
+              imageWrap.style.aspectRatio = `${image.naturalWidth} / ${image.naturalHeight}`;
+          });
+        }
         this.configureLazyImage(
           image,
           record.imageURI,
@@ -284,27 +737,235 @@ class OverviewController {
         imageWrap.append(this.createMissingImageMessage());
       }
 
-      const meta = createHTMLElement(this.win, "div");
-      meta.className = "figure-meta";
-      const swatch = createHTMLElement(this.win, "div");
-      swatch.className = "figure-swatch";
-      swatch.style.setProperty("--annotation-color", record.color);
-      const title = createHTMLElement(this.win, "div");
-      title.className = "figure-title";
-      title.textContent = record.topLevelTitle;
-      const page = createHTMLElement(this.win, "div");
-      page.className = "figure-page";
-      page.textContent = record.pageLabel ? `p. ${record.pageLabel}` : "";
-      meta.append(swatch, title, page);
-      if (record.comment) {
-        const comment = createHTMLElement(this.win, "div");
-        comment.className = "figure-comment";
-        comment.textContent = record.comment;
-        meta.append(comment);
-      }
-
-      card.append(imageWrap, meta);
+      card.append(imageWrap);
+      this.appendAnnotationFields(card, record);
+      this.appendActions(card, record);
       grid.append(card);
+    }
+  }
+
+  private renderContentCards(records: (TextRecord | NoteRecord)[]) {
+    const grid = this.getGrid();
+    for (const [index, record] of records.entries()) {
+      const card = createHTMLElement(this.win, "article");
+      grid.append(card);
+      if (
+        index >= INITIAL_EAGER_CARD_COUNT &&
+        index < records.length - FINAL_EAGER_CARD_COUNT
+      ) {
+        card.className = "overview-card pending-card";
+        this.pendingCards.set(card, record);
+      } else {
+        this.fillCard(card, record);
+      }
+    }
+    this.fillVisibleCards();
+  }
+
+  private fillVisibleCards() {
+    if (!this.pendingCards.size) return;
+    const frame = this.getGridScrollFrame()!.getBoundingClientRect();
+    const visible: HTMLElement[] = [];
+    // Measure before inserting content so a card changing height cannot
+    // shift subsequent cards out of the current scroll range.
+    for (const card of this.pendingCards.keys()) {
+      const rect = card.getBoundingClientRect();
+      if (rect.top <= frame.bottom + 640 && rect.bottom >= frame.top - 640) {
+        visible.push(card);
+      }
+    }
+    for (const card of visible) {
+      const record = this.pendingCards.get(card)!;
+      this.pendingCards.delete(card);
+      this.fillCard(card, record);
+    }
+  }
+
+  private fillCard(card: HTMLElement, record: TextRecord | NoteRecord) {
+    if ("type" in record) this.createTextCard(card, record);
+    else this.createNoteCard(card, record);
+    this.appendActions(card, record);
+  }
+
+  private switchCard(next?: CardEditor[]) {
+    if (this.activeCard === next) return;
+    const previous = this.activeCard;
+    this.activeCard = next;
+    this.formatToolbar.hide();
+    for (const editor of previous ?? []) editor.setEditing(false);
+  }
+
+  private appendActions(
+    card: HTMLElement,
+    record: AnnotationRecord | NoteRecord,
+  ) {
+    // Capture clicks even on controls that stop propagation. Keep both fields
+    // open within one card and let the floating toolbar retain its selection.
+    const activate = () => this.switchCard(this.editors.get(record.id));
+    card.addEventListener("click", activate, true);
+    card.addEventListener("focusin", activate, true);
+    const actions = new CardActions(this.win, record, async () => {
+      const editors = this.editors.get(record.id) ?? [];
+      await Promise.all(editors.map((editor) => editor.flush()));
+      return !editors.some((editor) => this.pending.has(editor));
+    });
+    this.actions.set(record.id, actions);
+    card.append(actions.element);
+  }
+
+  private copyButton(record: AnnotationRecord | NoteRecord) {
+    const button = action(this.win, "overview-copy", async () => {
+      button.disabled = true;
+      try {
+        const fields = this.editors
+          .get(record.id)
+          ?.map((editor) => editor.getValue());
+        await copyCard(this.win, record, fields);
+        setAction(button, "overview-copied");
+        this.win.setTimeout(() => setAction(button, "overview-copy"), 1200);
+      } catch (error) {
+        Zotero.logError(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        this.getStatus().textContent = getString("overview-copy-failed");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
+  }
+
+  private appendAnnotationHeader(
+    card: HTMLElement,
+    record: TextRecord | AreaRecord,
+  ) {
+    card.style.setProperty("--annotation-color", record.color);
+    const header = createHTMLElement(this.win, "header");
+    const title = createHTMLElement(this.win, "div");
+    title.className = "figure-title";
+    title.textContent = record.topLevelTitle;
+    title.title = record.topLevelTitle;
+    const details = createHTMLElement(this.win, "span");
+    details.className = "overview-details";
+    details.textContent = [
+      record.type !== "image" && getString(typeLabels[record.type]),
+      record.pageLabel && `p. ${record.pageLabel}`,
+      !record.editable && getString("overview-readonly"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const swatch = createHTMLElement(this.win, "span");
+    swatch.className = "figure-swatch";
+    header.append(
+      swatch,
+      title,
+      details,
+      action(
+        this.win,
+        "overview-source",
+        () =>
+          void this.openRecord(
+            record.type === "image" ? record : { ...record, position: null },
+          ),
+      ),
+      this.copyButton(record),
+    );
+    card.append(header);
+  }
+
+  private createTextCard(card: HTMLElement, record: TextRecord) {
+    card.className = "overview-card text-card";
+    this.appendAnnotationHeader(card, record);
+    this.appendAnnotationFields(card, record);
+  }
+
+  private appendAnnotationFields(
+    card: HTMLElement,
+    record: EditableAnnotation,
+  ) {
+    let editors = this.editors.get(record.id);
+    if (!editors) {
+      editors = [];
+      if (hasExcerpt(record.type)) {
+        editors.push(
+          new CardEditor(this.win, record, "annotationText", this.pending),
+        );
+      }
+      editors.push(
+        new CardEditor(this.win, record, "annotationComment", this.pending),
+      );
+      this.editors.set(record.id, editors);
+    }
+    for (const editor of editors) card.append(editor.element);
+  }
+
+  private createNoteCard(card: HTMLElement, note: NoteRecord) {
+    card.className = "overview-card note-card";
+    const header = createHTMLElement(this.win, "header");
+    const title = createHTMLElement(this.win, "div");
+    title.className = "figure-title";
+    title.textContent = note.title || getString("overview-untitled");
+    const open = () =>
+      this.getMainWindow().ZoteroPane.openNote(note.id, { openInWindow: true });
+    header.append(
+      title,
+      action(this.win, "overview-open-note", open),
+      action(
+        this.win,
+        "overview-locate-note",
+        () => void this.locateNote(note),
+      ),
+    );
+    card.append(header);
+    if (note.parentTitle) {
+      const parent = createHTMLElement(this.win, "div");
+      parent.className = "overview-details";
+      parent.textContent = note.parentTitle;
+      card.append(parent);
+    }
+    let editor = this.editors.get(note.id)?.[0];
+    if (!editor) {
+      editor = new CardEditor(this.win, note, "note", this.pending);
+      this.editors.set(note.id, [editor]);
+    }
+    header.append(this.copyButton(note), editor.controls);
+    card.append(editor.element);
+    card.addEventListener("dblclick", (event) => {
+      if (
+        !(event.target as Element).closest("a,button,.card-actions,.note-field")
+      ) {
+        editor.setEditing(true);
+      }
+    });
+  }
+
+  private getMainWindow() {
+    const owner = this.getOwnerWindow() as _ZoteroTypes.MainWindow | undefined;
+    return owner && !owner.closed ? owner : Zotero.getMainWindow();
+  }
+
+  private async locateNote(note: NoteRecord) {
+    try {
+      const item = await Zotero.Items.getAsync(note.id);
+      if (
+        !item ||
+        !item.isNote() ||
+        item.key !== note.key ||
+        item.deleted ||
+        item.topLevelItem.deleted
+      ) {
+        throw new Error("Note is no longer available");
+      }
+      const win = this.getMainWindow();
+      const selected = await win.ZoteroPane.selectItem(item.topLevelItem.id);
+      if (selected === false)
+        throw new Error("Could not select item in library");
+      win.focus();
+    } catch (error) {
+      Zotero.logError(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.getStatus().textContent = getString("overview-open-failed");
     }
   }
 
@@ -395,6 +1056,7 @@ class OverviewController {
   }
 
   private resetLazyImageLoading() {
+    this.pendingCards.clear();
     this.imageObserver?.disconnect();
     this.imageObserver = null;
     this.lazyImageQueue = [];
@@ -482,7 +1144,7 @@ class OverviewController {
     this.hoverPreviewTimer = null;
   }
 
-  private async openRecord(record: FigureAnnotationRecord) {
+  private async openRecord(record: AnnotationRecord) {
     try {
       await openFigureInReader(record, undefined, this.getOwnerWindow());
     } catch (error) {
@@ -565,7 +1227,14 @@ export function teardownOverviewWindow(win: Window) {
   delete state.__figureOverviewController;
 }
 
-function getCollectionTreeSections(records: FigureAnnotationRecord[]) {
+export async function flushOverviewWindow(win: Window) {
+  const state = win as Window & {
+    __figureOverviewController?: OverviewController;
+  };
+  await state.__figureOverviewController?.flush();
+}
+
+function getCollectionTreeSections(records: (AnnotationRecord | NoteRecord)[]) {
   const sections: CollectionTreeSection[] = [];
   for (const library of Zotero.Libraries.getAll()) {
     if (library.libraryType === "feed") {
@@ -636,10 +1305,6 @@ function createHTMLElement<K extends keyof HTMLElementTagNameMap>(
     XHTML_NAMESPACE,
     tagName,
   ) as HTMLElementTagNameMap[K];
-}
-
-function getImageWrapHeight(thumbnailSize: number) {
-  return Math.round(thumbnailSize * 0.72);
 }
 
 interface HoverPreviewSize {

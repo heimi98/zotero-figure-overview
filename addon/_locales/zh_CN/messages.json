@@ -1,0 +1,8 @@
+{
+  "addonName": {
+    "message": "笔记工具箱"
+  },
+  "addonDescription": {
+    "message": "浏览、编辑和复制 Zotero 标注与笔记，支持 Markdown、公式和交互式挖空。"
+  }
+}

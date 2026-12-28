@@ -1,4 +1,4 @@
-export interface FigureAnnotationRecord {
+export interface AnnotationRecord {
   id: number;
   key: string;
   libraryID: number;
@@ -15,6 +15,9 @@ export interface FigureAnnotationRecord {
   topLevelTitle: string;
   collectionIDs: number[];
   position: FigureAnnotationPosition | null;
+}
+
+export interface FigureAnnotationRecord extends AnnotationRecord {
   imageHeightRatio: number | null;
   imageURI: string | null;
 }
@@ -60,6 +63,7 @@ export interface RuntimeAnnotationItem {
   key: string;
   libraryID: number;
   annotationType: string;
+  annotationIsExternal?: boolean;
   annotationColor?: string;
   annotationPageLabel?: string;
   annotationSortIndex?: string | number;
@@ -78,13 +82,28 @@ export function isFigureAnnotationItem(item: RuntimeAnnotationItem) {
   if (item.isAnnotation && !item.isAnnotation()) {
     return false;
   }
-  return item.annotationType === "image" && !item.deleted;
+  return (
+    item.annotationType === "image" &&
+    !item.deleted &&
+    !item.annotationIsExternal
+  );
 }
 
 export function createFigureAnnotationRecord(
   annotation: RuntimeAnnotationItem,
   imageURI: string | null,
 ): FigureAnnotationRecord {
+  const record = createAnnotationRecord(annotation);
+  return {
+    ...record,
+    imageHeightRatio: getImageHeightRatio(record.position),
+    imageURI,
+  };
+}
+
+export function createAnnotationRecord(
+  annotation: RuntimeAnnotationItem,
+): AnnotationRecord {
   const attachment = annotation.parentItem;
   const topLevelItem = attachment?.topLevelItem ?? annotation.topLevelItem;
   const attachmentTitle =
@@ -110,12 +129,12 @@ export function createFigureAnnotationRecord(
     topLevelTitle,
     collectionIDs: topLevelItem?.getCollections?.() ?? [],
     position,
-    imageHeightRatio: getImageHeightRatio(position),
-    imageURI,
   };
 }
 
-export function sortFigureAnnotationRecords(records: FigureAnnotationRecord[]) {
+export function sortFigureAnnotationRecords<T extends AnnotationRecord>(
+  records: T[],
+) {
   const groupRecency = getDocumentGroupRecency(records);
 
   return [...records].sort((left, right) => {
@@ -143,7 +162,7 @@ export function sortFigureAnnotationRecords(records: FigureAnnotationRecord[]) {
   });
 }
 
-function getDocumentGroupRecency(records: FigureAnnotationRecord[]) {
+function getDocumentGroupRecency(records: AnnotationRecord[]) {
   const groupRecency = new Map<number, number>();
   for (const record of records) {
     const time = getRecordRecencyTime(record);
@@ -155,13 +174,13 @@ function getDocumentGroupRecency(records: FigureAnnotationRecord[]) {
   return groupRecency;
 }
 
-function getRecordRecencyTime(record: FigureAnnotationRecord) {
+function getRecordRecencyTime(record: AnnotationRecord) {
   return (
     dateStringToTime(record.dateAdded) || dateStringToTime(record.dateModified)
   );
 }
 
-function dateStringToTime(value: string) {
+export function dateStringToTime(value: string) {
   if (!value) {
     return 0;
   }
@@ -205,8 +224,7 @@ export function clearFigureAnnotationCache() {
   figureAnnotationLoadVersion += 1;
 }
 
-async function loadFigureAnnotations() {
-  const records: FigureAnnotationRecord[] = [];
+export async function getOverviewLibraryIDs() {
   const libraries = Zotero.Libraries.getAll().filter(
     (library) => library.libraryType !== "feed",
   );
@@ -215,8 +233,13 @@ async function loadFigureAnnotations() {
     libraries.map((library) => library.waitForDataLoad?.("item")),
   );
 
+  return libraries.map((library) => library.id);
+}
+
+async function loadFigureAnnotations() {
+  const records: FigureAnnotationRecord[] = [];
   const annotationIDs = await getImageAnnotationIDs(
-    libraries.map((library) => library.id),
+    await getOverviewLibraryIDs(),
   );
   const annotations = (await Zotero.Items.getAsync(
     annotationIDs,
@@ -230,7 +253,11 @@ async function loadFigureAnnotations() {
     }
 
     const attachment = annotation.parentItem;
-    if (!attachment || !isReadableAttachment(attachment)) {
+    if (
+      !attachment ||
+      !isReadableAttachment(attachment) ||
+      attachment.topLevelItem?.deleted
+    ) {
       continue;
     }
 
@@ -252,6 +279,13 @@ export function buildImageAnnotationIDQuery(
   libraryIDs: number[],
   imageAnnotationTypeID = IMAGE_ANNOTATION_TYPE_ID,
 ): ImageAnnotationIDQuery {
+  return buildAnnotationIDQuery(libraryIDs, [imageAnnotationTypeID]);
+}
+
+export function buildAnnotationIDQuery(
+  libraryIDs: number[],
+  types: number[],
+): ImageAnnotationIDQuery {
   const placeholders = libraryIDs.map(() => "?").join(",");
   return {
     sql: [
@@ -261,13 +295,16 @@ export function buildImageAnnotationIDQuery(
       "JOIN itemAttachments Attachment ON Attachment.itemID = IA.parentItemID",
       "LEFT JOIN deletedItems annotationDeleted ON annotationDeleted.itemID = IA.itemID",
       "LEFT JOIN deletedItems parentDeleted ON parentDeleted.itemID = IA.parentItemID",
-      "WHERE IA.type=?",
+      types.length === 1
+        ? "WHERE IA.type=?"
+        : `WHERE IA.type IN (${types.map(() => "?").join(",")})`,
       "AND annotationDeleted.itemID IS NULL",
       "AND parentDeleted.itemID IS NULL",
+      "AND COALESCE(IA.isExternal, 0) = 0",
       `AND I.libraryID IN (${placeholders})`,
       "ORDER BY I.libraryID, IA.parentItemID, IA.sortIndex",
     ].join(" "),
-    params: [imageAnnotationTypeID, ...libraryIDs],
+    params: [...types, ...libraryIDs],
   };
 }
 
@@ -286,7 +323,7 @@ async function getImageAnnotationIDs(libraryIDs: number[]) {
   )) as number[];
 }
 
-function isReadableAttachment(item: Zotero.Item) {
+export function isReadableAttachment(item: Zotero.Item) {
   return Boolean(
     item.isFileAttachment?.() &&
     item.attachmentReaderType &&

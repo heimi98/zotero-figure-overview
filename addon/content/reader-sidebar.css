@@ -1,0 +1,181 @@
+@import url("preview.css");
+@import url("katex/katex.min.css");
+
+#zfo-reader-toggle {
+  flex-shrink: 0;
+  background-image: url("icons/figure-overview.svg");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 18px 18px;
+}
+
+#sidebarContainer.zfo-rich #viewAnnotations.active {
+  background-color: transparent;
+}
+
+#sidebarContainer.zfo-rich #viewAnnotations:hover {
+  background-color: var(--fill-quinary);
+}
+
+#sidebarContainer.zfo-rich #zfo-reader-toggle {
+  background-color: var(--accent-blue10);
+}
+
+#annotationsView .zfo-editor,
+#annotationsView .zfo-preview {
+  display: none;
+}
+
+:root:has(.format-toolbar:not([hidden])) .comment .editor-toolbar {
+  display: none !important;
+}
+
+#sidebarContainer.zfo-rich #annotationsView .zfo-external {
+  display: none;
+}
+
+#sidebarContainer.zfo-rich #annotationsView [data-sidebar-annotation-id] {
+  background-color: color-mix(in srgb, var(--zfo-color) 13%, transparent);
+  border-radius: 5px;
+}
+
+#sidebarContainer.zfo-rich #annotationsView,
+.format-toolbar {
+  --figure-accent: light-dark(#2858b8, #a8c7ff);
+  --figure-accent-soft: var(--accent-blue10);
+  --figure-muted: var(--fill-secondary);
+  --figure-panel-subtle: var(--fill-quinary);
+  --figure-border: var(--fill-quinary);
+  --figure-border-strong: var(--fill-tertiary);
+  --figure-panel: light-dark(#fcf9f0, #242a33);
+  --figure-text: var(--fill-primary);
+}
+
+#sidebarContainer.zfo-rich .zfo-editor {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor textarea {
+  font: inherit;
+  user-select: text;
+  cursor: text;
+  color: inherit;
+  background: var(--figure-panel);
+  border: 1px solid var(--figure-accent);
+  border-radius: 5px;
+  padding: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 56px;
+  max-height: 45vh;
+  resize: vertical;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .field-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  color: var(--figure-muted);
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .field-header [role="status"] {
+  margin-inline-start: auto;
+}
+
+#sidebarContainer.zfo-rich
+  .zfo-editor:not(:has(textarea:not([hidden])))
+  .field-header {
+  display: none;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .figure-button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  min-width: 22px;
+  height: 22px;
+}
+
+.zfo-editor [data-icon="restore"]::before {
+  content: "↶";
+}
+
+.zfo-editor .redo[data-icon="restore"]::before {
+  content: "↷";
+}
+
+.zfo-editor [data-icon="tick"]::before {
+  content: "✓";
+}
+
+.zfo-editor [data-icon="document-accept"]::before {
+  content: "✓";
+}
+
+.zfo-editor [data-icon="refresh"]::before {
+  content: "↻";
+}
+
+#sidebarContainer.zfo-rich #annotationsView .zfo-preview {
+  display: block;
+  padding: 5px 8px;
+  font-size: calc(var(--note-font-size, 13px));
+  line-height: 1.45;
+  user-select: text;
+  cursor: text;
+}
+
+#sidebarContainer.zfo-rich .text .zfo-preview:empty::before {
+  color: inherit;
+}
+
+#sidebarContainer.zfo-rich .text .blockquote-border {
+  display: none;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .save-warning {
+  overflow-wrap: anywhere;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .save-warning pre {
+  white-space: pre-wrap;
+}
+
+#sidebarContainer.zfo-rich .zfo-editor .save-warning button {
+  width: auto;
+}
+
+#sidebarContainer.zfo-rich .text .zfo-preview {
+  padding-inline-start: 16px;
+  color: var(--fill-primary);
+}
+
+#sidebarContainer.zfo-rich .zfo-editor [hidden],
+#sidebarContainer.zfo-rich
+  :is(.text, .comment):has(> .zfo-editor)
+  > .expandable-editor {
+  display: none !important;
+}
+
+#sidebarContainer.zfo-rich .zfo-preview .katex-display {
+  margin: 0.4em 0;
+}
+
+#sidebarContainer.zfo-rich .zfo-preview :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+#sidebarContainer.zfo-rich .zfo-preview .cloze {
+  display: inline;
+  white-space: normal;
+  border-bottom: 1px solid currentColor;
+  padding-inline: 0.25em;
+}
+
+#sidebarContainer.zfo-rich .zfo-preview .cloze:focus-visible {
+  outline: 2px solid var(--accent-blue);
+}

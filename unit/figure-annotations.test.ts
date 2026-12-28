@@ -12,6 +12,7 @@ import {
   sortFigureAnnotationRecords,
   type RuntimeAnnotationItem,
 } from "../src/modules/figure-annotations";
+import { readTextRecord } from "../src/modules/overview-data";
 
 function annotation(
   overrides: Partial<RuntimeAnnotationItem> = {},
@@ -62,6 +63,18 @@ test("only image annotations are figure annotations", () => {
 
 test("trashed annotations are excluded", () => {
   assert.equal(isFigureAnnotationItem(annotation({ deleted: true })), false);
+});
+
+test("external PDF annotations are excluded from both overview tabs", () => {
+  assert.equal(
+    isFigureAnnotationItem(annotation({ annotationIsExternal: true })),
+    false,
+  );
+  const imported = annotation({
+    annotationType: "highlight",
+    annotationIsExternal: true,
+  });
+  assert.equal(readTextRecord(imported as unknown as Zotero.Item), null);
 });
 
 test("record includes annotation, parent attachment, collections, and image URI", () => {
@@ -229,6 +242,7 @@ test("image annotation query targets itemAnnotations instead of scanning all ite
   assert.deepEqual(query.params.slice(1), [1, 3]);
   assert.match(query.sql, /FROM itemAnnotations IA/);
   assert.match(query.sql, /IA\.type=\?/);
+  assert.match(query.sql, /COALESCE\(IA.isExternal, 0\) = 0/);
   assert.match(query.sql, /I\.libraryID IN \(\?,\?\)/);
   assert.match(query.sql, /annotationDeleted\.itemID IS NULL/);
   assert.match(query.sql, /parentDeleted\.itemID IS NULL/);

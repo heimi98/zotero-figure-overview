@@ -8,6 +8,10 @@ import {
   onOverviewWindowUnload,
 } from "./modules/overview-window";
 import { initLocale } from "./utils/locale";
+import {
+  installReaderSidebar,
+  uninstallReaderSidebar,
+} from "./modules/reader-sidebar";
 
 async function onStartup() {
   await Promise.all([
@@ -17,6 +21,7 @@ async function onStartup() {
   ]);
 
   initLocale();
+  installReaderSidebar();
   await Promise.all(
     Zotero.getMainWindows().map((win) => onMainWindowLoad(win)),
   );
@@ -32,7 +37,8 @@ async function onMainWindowUnload(win: Window) {
 }
 
 async function onShutdown() {
-  closeOverviewWindow();
+  uninstallReaderSidebar();
+  await closeOverviewWindow();
   await Promise.all(
     Zotero.getMainWindows().map((win) => uninstallMainWindowUI(win)),
   );

@@ -1,10 +1,10 @@
 {
   "name": "zotero-figure-overview",
   "type": "module",
-  "version": "0.3.2",
-  "description": "Browse Zotero image annotations in an Eagle-style overview window.",
+  "version": "1.0.0",
+  "description": "Browse, edit and copy Zotero annotations and notes with Markdown, formulas and interactive blanks.",
   "config": {
-    "addonName": "Zotero Figure Overview",
+    "addonName": "Zotero Note Toolbox",
     "addonID": "zotero-figure-overview@xuan.dev",
     "addonRef": "zotero-figure-overview",
     "addonInstance": "ZoteroFigureOverview",
@@ -31,6 +31,7 @@
     "test:zotero": "zotero-plugin test"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.10.0",
     "@zotero-plugin/eslint-config": "^0.6.7",
     "eslint": "^9.39.2",
@@ -54,5 +55,10 @@
         }
       }
     ]
+  },
+  "dependencies": {
+    "katex": "^0.16.47",
+    "markdown-it": "^14.4.0",
+    "pinyin-pro": "^3.29.5"
   }
 }
